@@ -13,9 +13,33 @@ import (
 	"github.com/ftl/hamradio/locator"
 )
 
+type CallsignParser interface {
+	Parse(s string) (callsign.Callsign, error)
+}
+
+type Parser struct {
+	callsignParser CallsignParser
+}
+
+func NewParser(callsignParser CallsignParser) *Parser {
+	return &Parser{callsignParser: callsignParser}
+}
+
+type defaultCallsignParser struct{}
+
+func (defaultCallsignParser) Parse(s string) (callsign.Callsign, error) {
+	return callsign.Parse(s)
+}
+
+var defaultParser = NewParser(defaultCallsignParser{})
+
 func Read(r io.Reader) (*Log, error) {
+	return defaultParser.Read(r)
+}
+
+func (p *Parser) Read(r io.Reader) (*Log, error) {
 	result := NewLog()
-	parser := newParser(result)
+	parser := newParser(result, p)
 
 	lineScanner := bufio.NewScanner(r)
 	for lineScanner.Scan() {
@@ -37,12 +61,13 @@ func Read(r io.Reader) (*Log, error) {
 	return result, nil
 }
 
-func newParser(log *Log) *parser {
-	return &parser{log: log}
+func newParser(log *Log, logParser *Parser) *parser {
+	return &parser{log: log, logParser: logParser}
 }
 
 type parser struct {
 	log        *Log
+	logParser  *Parser
 	lineNumber int
 	started    bool
 	ended      bool
@@ -93,7 +118,7 @@ func (p *parser) parseTag(tag Tag, value string) error {
 		p.appendCustomValue(tag, value)
 		return nil
 	}
-	return tagParser.Parse(p.log, value)
+	return tagParser.Parse(p.log, value, p.logParser)
 }
 
 func (p *parser) appendCustomValue(tag Tag, value string) {
@@ -119,13 +144,13 @@ func (p *parser) CheckComplete() error {
 }
 
 type tagParser interface {
-	Parse(*Log, string) error
+	Parse(*Log, string, *Parser) error
 }
 
-type tagParserFunc func(*Log, string) error
+type tagParserFunc func(*Log, string, *Parser) error
 
-func (f tagParserFunc) Parse(log *Log, value string) error {
-	return f(log, value)
+func (f tagParserFunc) Parse(log *Log, value string, parser *Parser) error {
+	return f(log, value, parser)
 }
 
 var (
@@ -135,55 +160,55 @@ var (
 )
 
 var tagParsers = map[Tag]tagParser{
-	CallsignTag: tagParserFunc(func(log *Log, value string) error {
-		cs, err := callsign.Parse(value)
+	CallsignTag: tagParserFunc(func(log *Log, value string, parser *Parser) error {
+		cs, err := parser.callsignParser.Parse(value)
 		if err != nil {
 			return err
 		}
 		log.Callsign = cs
 		return nil
 	}),
-	ContestTag: tagParserFunc(func(log *Log, value string) error {
+	ContestTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Contest = ContestIdentifier(strings.ToUpper(value))
 		return nil
 	}),
-	CategoryAssistedTag: tagParserFunc(func(log *Log, value string) error {
+	CategoryAssistedTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Category.Assisted = CategoryAssisted(strings.ToUpper(value))
 		return nil
 	}),
-	CategoryBandTag: tagParserFunc(func(log *Log, value string) error {
+	CategoryBandTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Category.Band = CategoryBand(strings.ToUpper(value))
 		return nil
 	}),
-	CategoryModeTag: tagParserFunc(func(log *Log, value string) error {
+	CategoryModeTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Category.Mode = CategoryMode(strings.ToUpper(value))
 		return nil
 	}),
-	CategoryOperatorTag: tagParserFunc(func(log *Log, value string) error {
+	CategoryOperatorTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Category.Operator = CategoryOperator(strings.ToUpper(value))
 		return nil
 	}),
-	CategoryPowerTag: tagParserFunc(func(log *Log, value string) error {
+	CategoryPowerTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Category.Power = CategoryPower(strings.ToUpper(value))
 		return nil
 	}),
-	CategoryStationTag: tagParserFunc(func(log *Log, value string) error {
+	CategoryStationTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Category.Station = CategoryStation(strings.ToUpper(value))
 		return nil
 	}),
-	CategoryTimeTag: tagParserFunc(func(log *Log, value string) error {
+	CategoryTimeTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Category.Time = CategoryTime(strings.ToUpper(value))
 		return nil
 	}),
-	CategoryTransmitterTag: tagParserFunc(func(log *Log, value string) error {
+	CategoryTransmitterTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Category.Transmitter = CategoryTransmitter(strings.ToUpper(value))
 		return nil
 	}),
-	CategoryOverlayTag: tagParserFunc(func(log *Log, value string) error {
+	CategoryOverlayTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Category.Overlay = CategoryOverlay(strings.ToUpper(value))
 		return nil
 	}),
-	CertificateTag: tagParserFunc(func(log *Log, value string) error {
+	CertificateTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		value = strings.ToUpper(value)
 		switch value {
 		case "1", "TRUE", "YES":
@@ -193,7 +218,7 @@ var tagParsers = map[Tag]tagParser{
 		}
 		return nil
 	}),
-	ClaimedScoreTag: tagParserFunc(func(log *Log, value string) error {
+	ClaimedScoreTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		if value == "" {
 			return nil
 		}
@@ -204,19 +229,19 @@ var tagParsers = map[Tag]tagParser{
 		log.ClaimedScore = score
 		return nil
 	}),
-	ClubTag: tagParserFunc(func(log *Log, value string) error {
+	ClubTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Club = value
 		return nil
 	}),
-	CreatedByTag: tagParserFunc(func(log *Log, value string) error {
+	CreatedByTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.CreatedBy = value
 		return nil
 	}),
-	EmailTag: tagParserFunc(func(log *Log, value string) error {
+	EmailTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Email = value
 		return nil
 	}),
-	GridLocatorTag: tagParserFunc(func(log *Log, value string) error {
+	GridLocatorTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		if value == "" {
 			return nil
 		}
@@ -227,35 +252,35 @@ var tagParsers = map[Tag]tagParser{
 		log.GridLocator = result
 		return nil
 	}),
-	LocationTag: tagParserFunc(func(log *Log, value string) error {
+	LocationTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Location = value
 		return nil
 	}),
-	NameTag: tagParserFunc(func(log *Log, value string) error {
+	NameTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Name = value
 		return nil
 	}),
-	AddressTag: tagParserFunc(func(log *Log, value string) error {
+	AddressTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Address.Text = value
 		return nil
 	}),
-	AddressCityTag: tagParserFunc(func(log *Log, value string) error {
+	AddressCityTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Address.City = value
 		return nil
 	}),
-	AddressStateProvinceTag: tagParserFunc(func(log *Log, value string) error {
+	AddressStateProvinceTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Address.StateProvince = value
 		return nil
 	}),
-	AddressPostalcodeTag: tagParserFunc(func(log *Log, value string) error {
+	AddressPostalcodeTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Address.Postalcode = value
 		return nil
 	}),
-	AddressCountryTag: tagParserFunc(func(log *Log, value string) error {
+	AddressCountryTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		log.Address.Country = value
 		return nil
 	}),
-	OperatorsTag: tagParserFunc(func(log *Log, value string) error {
+	OperatorsTag: tagParserFunc(func(log *Log, value string, parser *Parser) error {
 		parts := operatorsSeparator.Split(value, -1)
 		operators := make([]callsign.Callsign, 0, len(parts))
 		for _, part := range parts {
@@ -267,7 +292,7 @@ var tagParsers = map[Tag]tagParser{
 				part = part[1:]
 				isHost = true
 			}
-			call, err := callsign.Parse(part)
+			call, err := parser.callsignParser.Parse(part)
 			if err != nil {
 				return err
 			}
@@ -279,7 +304,7 @@ var tagParsers = map[Tag]tagParser{
 		log.Operators = operators
 		return nil
 	}),
-	OfftimeTag: tagParserFunc(func(log *Log, value string) error {
+	OfftimeTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		if value == "" {
 			return nil
 		}
@@ -303,31 +328,31 @@ var tagParsers = map[Tag]tagParser{
 
 		return nil
 	}),
-	SoapboxTag: tagParserFunc(func(log *Log, value string) error {
+	SoapboxTag: tagParserFunc(func(log *Log, value string, _ *Parser) error {
 		if log.Soapbox != "" {
 			log.Soapbox += "\n"
 		}
 		log.Soapbox += value
 		return nil
 	}),
-	QSOTag: tagParserFunc(func(log *Log, value string) error {
-		qso, err := ParseQSO(value)
+	QSOTag: tagParserFunc(func(log *Log, value string, parser *Parser) error {
+		qso, err := parser.ParseQSO(value)
 		if err != nil {
 			return err
 		}
 		log.QSOData = append(log.QSOData, qso)
 		return nil
 	}),
-	QTCTag: tagParserFunc(func(log *Log, value string) error {
-		qtc, err := ParseQTC(value)
+	QTCTag: tagParserFunc(func(log *Log, value string, parser *Parser) error {
+		qtc, err := parser.ParseQTC(value)
 		if err != nil {
 			return err
 		}
 		log.QTCData = append(log.QTCData, qtc)
 		return nil
 	}),
-	XQSOTag: tagParserFunc(func(log *Log, value string) error {
-		qso, err := ParseQSO(value)
+	XQSOTag: tagParserFunc(func(log *Log, value string, parser *Parser) error {
+		qso, err := parser.ParseQSO(value)
 		if err != nil {
 			return err
 		}
@@ -341,6 +366,10 @@ func ParseTimestamp(s string) (time.Time, error) {
 }
 
 func ParseQSO(s string) (QSO, error) {
+	return defaultParser.ParseQSO(s)
+}
+
+func (p *Parser) ParseQSO(s string) (QSO, error) {
 	columns := qsoColumnSeparator.Split(s, -1)
 	if len(columns) < 8 { // need at least a callsign and rst per side
 		return QSO{}, fmt.Errorf("not enough QSO columns: %d", len(columns))
@@ -359,11 +388,11 @@ func ParseQSO(s string) (QSO, error) {
 		qsoInfoLength = (len(columns) - 4) / 2
 	}
 
-	sentInfo, err := parseQSOInfo(columns[4 : 4+qsoInfoLength])
+	sentInfo, err := parseQSOInfo(columns[4:4+qsoInfoLength], p.callsignParser)
 	if err != nil {
 		return QSO{}, err
 	}
-	receivedInfo, err := parseQSOInfo(columns[4+qsoInfoLength : 4+2*qsoInfoLength])
+	receivedInfo, err := parseQSOInfo(columns[4+qsoInfoLength:4+2*qsoInfoLength], p.callsignParser)
 	if err != nil {
 		return QSO{}, err
 	}
@@ -386,14 +415,14 @@ func ParseQSO(s string) (QSO, error) {
 	return result, nil
 }
 
-func parseQSOInfo(columns []string) (QSOInfo, error) {
+func parseQSOInfo(columns []string, callsignParser CallsignParser) (QSOInfo, error) {
 	if len(columns) < 2 {
 		return QSOInfo{}, fmt.Errorf("not enough QSO info columns: %d", len(columns))
 	}
 	var result QSOInfo
 	var err error
 
-	result.Call, err = callsign.Parse(columns[0])
+	result.Call, err = callsignParser.Parse(columns[0])
 	if err != nil {
 		return QSOInfo{}, err
 	}
@@ -403,6 +432,10 @@ func parseQSOInfo(columns []string) (QSOInfo, error) {
 }
 
 func ParseQTC(s string) (QTC, error) {
+	return defaultParser.ParseQTC(s)
+}
+
+func (p *Parser) ParseQTC(s string) (QTC, error) {
 	columns := qsoColumnSeparator.Split(s, -1)
 	if len(columns) < 10 {
 		return QTC{}, fmt.Errorf("not enough QTC columns: %d", len(columns))
@@ -412,15 +445,15 @@ func ParseQTC(s string) (QTC, error) {
 	if err != nil {
 		return QTC{}, err
 	}
-	rxCall, err := callsign.Parse(columns[4])
+	rxCall, err := p.callsignParser.Parse(columns[4])
 	if err != nil {
 		return QTC{}, err
 	}
-	txCall, err := callsign.Parse(columns[6])
+	txCall, err := p.callsignParser.Parse(columns[6])
 	if err != nil {
 		return QTC{}, err
 	}
-	qtcCall, err := callsign.Parse(columns[8])
+	qtcCall, err := p.callsignParser.Parse(columns[8])
 	if err != nil {
 		return QTC{}, err
 	}

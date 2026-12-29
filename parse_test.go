@@ -2,6 +2,7 @@ package cabrillo
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -11,6 +12,37 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type failingCallsignParser struct{}
+
+func (failingCallsignParser) Parse(string) (callsign.Callsign, error) {
+	return callsign.Callsign{}, errors.New("failing parser")
+}
+
+func TestParser_UsesTheCallsignParser(t *testing.T) {
+	const qso = "3799 PH 1999-03-06 0711 HC8N           59 700    W1AW           59 CT"
+	const qtc = "21056 CW 2025-08-10 1755 DL1ABC        112/2      K3AJ          1752 DL8TG         0072"
+	const log = "START-OF-LOG: 3.0\nCALLSIGN: HC8N\nEND-OF-LOG:\n"
+	parser := NewParser(failingCallsignParser{})
+
+	_, err := ParseQSO(qso)
+	require.NoError(t, err, "default parser")
+	_, err = parser.ParseQSO(qso)
+	assert.Error(t, err)
+
+	_, err = ParseQTC(qtc)
+	require.NoError(t, err, "default parser")
+	_, err = parser.ParseQTC(qtc)
+	assert.Error(t, err)
+
+	_, err = Read(bytes.NewBufferString(log))
+	require.NoError(t, err, "default parser")
+	_, err = parser.Read(bytes.NewBufferString(log))
+	assert.Error(t, err)
+
+	err = tagParsers[OperatorsTag].Parse(NewLog(), "HC8N", parser)
+	assert.Error(t, err)
+}
 
 func TestRead_FromStartToEnd(t *testing.T) {
 	tt := []struct {
@@ -106,7 +138,7 @@ func TestParser_ParseAllTags(t *testing.T) {
 	}
 
 	actualLog := NewLog()
-	parser := newParser(actualLog)
+	parser := newParser(actualLog, defaultParser)
 
 	for _, line := range lines {
 		err := parser.AddLine(line)
@@ -243,7 +275,7 @@ func TestParseOperators(t *testing.T) {
 			}
 			log := NewLog()
 			parser := tagParsers[OperatorsTag]
-			err := parser.Parse(log, tc.value)
+			err := parser.Parse(log, tc.value, defaultParser)
 			if tc.invalid {
 				assert.Error(t, err)
 			} else {
@@ -291,7 +323,7 @@ func TestParseOfftime(t *testing.T) {
 		t.Run(tc.desc, func(t *testing.T) {
 			log := NewLog()
 			parser := tagParsers[OfftimeTag]
-			err := parser.Parse(log, tc.value)
+			err := parser.Parse(log, tc.value, defaultParser)
 			if tc.invalid {
 				assert.Error(t, err)
 			} else {
